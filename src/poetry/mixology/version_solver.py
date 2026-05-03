@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import collections
 import functools
+import threading
 import time
 
 from enum import IntEnum
@@ -19,6 +20,45 @@ from poetry.mixology.result import SolverResult
 from poetry.mixology.set_relation import SetRelation
 from poetry.mixology.term import Term
 from poetry.packages import PackageCollection
+from poetry.puzzle.exceptions import SolverTimeoutError
+
+
+class _TimeoutTimer:
+    def __init__(self, timeout: float | None, solver: VersionSolver) -> None:
+        self._timeout = timeout
+        self._solver = solver
+        self._timer: threading.Timer | None = None
+        self._start_time: float | None = None
+        self._timed_out = False
+
+    def _timeout_handler(self) -> None:
+        self._timed_out = True
+
+    def start(self) -> None:
+        self._start_time = time.time()
+        if self._timeout is not None:
+            self._timer = threading.Timer(self._timeout, self._timeout_handler)
+            self._timer.start()
+
+    def cancel(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def check(self) -> None:
+        if self._timeout is None or self._start_time is None:
+            return
+
+        elapsed = time.time() - self._start_time
+        if elapsed >= self._timeout or self._timed_out:
+            raise SolverTimeoutError(
+                timeout=self._timeout,
+                attempted_solutions=self._solver.solution.attempted_solutions,
+            )
+
+    @property
+    def timed_out(self) -> bool:
+        return self._timed_out
 
 
 if TYPE_CHECKING:
@@ -153,9 +193,15 @@ class VersionSolver:
     on how this solver works.
     """
 
-    def __init__(self, root: ProjectPackage, provider: Provider) -> None:
+    def __init__(
+        self,
+        root: ProjectPackage,
+        provider: Provider,
+        timeout: float | None = None,
+    ) -> None:
         self._root = root
         self._provider = provider
+        self._timeout = timeout
         self._dependency_cache = DependencyCache(provider)
         self._incompatibilities: dict[str, list[Incompatibility]] = {}
         self._contradicted_incompatibilities: set[Incompatibility] = set()
@@ -164,6 +210,13 @@ class VersionSolver:
         ] = collections.defaultdict(set)
         self._solution = PartialSolution()
         self._get_comp_key_cached = functools.cache(self._get_comp_key)
+
+    def _check_timeout(self, elapsed: float) -> None:
+        if self._timeout is not None and elapsed > self._timeout:
+            raise SolverTimeoutError(
+                timeout=self._timeout,
+                attempted_solutions=self._solution.attempted_solutions,
+            )
 
     @property
     def solution(self) -> PartialSolution:
@@ -175,6 +228,7 @@ class VersionSolver:
         or raises an error if no such set is available.
         """
         start = time.time()
+        timeout_timer = _TimeoutTimer(self._timeout, self)
         root_dependency = Dependency(self._root.name, self._root.version)
         root_dependency.is_root = True
 
@@ -183,27 +237,30 @@ class VersionSolver:
         )
 
         try:
+            timeout_timer.start()
             next: str | None = self._root.name
             while next is not None:
-                self._propagate(next)
-                next = self._choose_package_version()
+                timeout_timer.check()
+                self._propagate(next, timeout_timer)
+                next = self._choose_package_version(timeout_timer)
 
             return self._result()
-        except Exception:
-            raise
         finally:
+            timeout_timer.cancel()
             self._log(
                 f"Version solving took {time.time() - start:.3f} seconds.\n"
                 f"Tried {self._solution.attempted_solutions} solutions."
             )
 
-    def _propagate(self, package: str) -> None:
+    def _propagate(self, package: str, timeout_timer: _TimeoutTimer) -> None:
         """
         Performs unit propagation on incompatibilities transitively
         related to package to derive new assignments for _solution.
         """
+        timeout_timer.check()
         changed = {package}
         while changed:
+            timeout_timer.check()
             package = changed.pop()
 
             # Iterate in reverse because conflict resolution tends to produce more
@@ -224,7 +281,7 @@ class VersionSolver:
                     # It also backjumps to a point in the solution
                     # where that incompatibility will allow us to derive new assignments
                     # that avoid the conflict.
-                    root_cause = self._resolve_conflict(incompatibility)
+                    root_cause = self._resolve_conflict(incompatibility, timeout_timer)
 
                     # Back jumping erases all the assignments we did at the previous
                     # decision level, so we clear [changed] and refill it with the
@@ -302,7 +359,9 @@ class VersionSolver:
         complete_name: str = unsatisfied.dependency.complete_name
         return complete_name
 
-    def _resolve_conflict(self, incompatibility: Incompatibility) -> Incompatibility:
+    def _resolve_conflict(
+        self, incompatibility: Incompatibility, timeout_timer: _TimeoutTimer
+    ) -> Incompatibility:
         """
         Given an incompatibility that's satisfied by _solution,
         The `conflict resolution`_ constructs a new incompatibility that encapsulates
@@ -314,10 +373,12 @@ class VersionSolver:
         .. _conflict resolution:
         https://github.com/dart-lang/pub/tree/master/doc/solver.md#conflict-resolution
         """
+        timeout_timer.check()
         self._log(f"conflict: {incompatibility}")
 
         new_incompatibility = False
         while not incompatibility.is_failure():
+            timeout_timer.check()
             # The term in incompatibility.terms that was most recently satisfied by
             # _solution.
             most_recent_term = None
@@ -559,7 +620,9 @@ class VersionSolver:
         """
         return min(unsatisfied, key=self._get_comp_key_cached)
 
-    def _choose_package_version(self) -> str | None:
+    def _choose_package_version(
+        self, timeout_timer: _TimeoutTimer
+    ) -> str | None:
         """
         Tries to select a version of a required package.
 
@@ -567,14 +630,17 @@ class VersionSolver:
         propagated by _propagate(), or None indicating that version solving is
         complete and a solution has been found.
         """
+        timeout_timer.check()
         unsatisfied = self._solution.unsatisfied
         if not unsatisfied:
             return None
 
         dependency = self._choose_next(unsatisfied)
 
+        timeout_timer.check()
         locked = self._provider.get_locked(dependency)
         if locked is None:
+            timeout_timer.check()
             packages = self._dependency_cache.search_for(
                 dependency, self._solution.decision_level
             )
@@ -583,6 +649,7 @@ class VersionSolver:
             if package is None:
                 # If there are no versions that satisfy the constraint,
                 # add an incompatibility that indicates that.
+                timeout_timer.check()
                 self._add_incompatibility(
                     Incompatibility([Term(dependency, True)], NoVersionsCauseError())
                 )
@@ -594,10 +661,13 @@ class VersionSolver:
         else:
             package = locked
 
+        timeout_timer.check()
         package = self._provider.complete_package(package)
 
         conflict = False
+        timeout_timer.check()
         for incompatibility in self._provider.incompatibilities_for(package):
+            timeout_timer.check()
             self._add_incompatibility(incompatibility)
 
             # If an incompatibility is already satisfied, then selecting version

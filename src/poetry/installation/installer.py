@@ -62,6 +62,7 @@ class Installer:
         self._groups: Iterable[NormalizedName] | None = None
         self._skip_directory = False
         self._lock = False
+        self._timeout: float | None = None
 
         self._whitelist: list[NormalizedName] = []
 
@@ -165,6 +166,11 @@ class Installer:
     def is_updating(self) -> bool:
         return self._update
 
+    def timeout(self, timeout: float | None = None) -> Installer:
+        self._timeout = timeout
+
+        return self
+
     def execute_operations(self, execute: bool = True) -> Installer:
         if not execute:
             self._executor.disable()
@@ -196,6 +202,7 @@ class Installer:
             locked_repository.packages,
             locked_repository.packages,
             self._io,
+            timeout=self._timeout,
         )
 
         # Always re-solve directory dependencies, otherwise we can't determine
@@ -243,6 +250,7 @@ class Installer:
                 self._installed_repository.packages,
                 locked_repository.packages,
                 self._io,
+                timeout=self._timeout,
             )
 
             with solver.provider.use_source_root(
@@ -316,6 +324,7 @@ class Installer:
                 locked_repository.packages,
                 NullIO(),
                 active_root_extras=self._extras,
+                timeout=self._timeout,
             )
             # Everything is resolved at this point, so we no longer need
             # to load deferred dependencies (i.e. VCS, URL and path dependencies)

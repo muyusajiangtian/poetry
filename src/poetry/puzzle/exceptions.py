@@ -10,6 +10,27 @@ if TYPE_CHECKING:
     from poetry.mixology.failure import SolveFailureError
 
 
+class SolverTimeoutError(Exception):
+    def __init__(
+        self, timeout: float, attempted_solutions: int, message: str | None = None
+    ) -> None:
+        self._timeout = timeout
+        self._attempted_solutions = attempted_solutions
+        self._message = message or (
+            f"Dependency resolution timed out after {timeout:.1f} seconds. "
+            f"Tried {attempted_solutions} solutions."
+        )
+        super().__init__(self._message)
+
+    @property
+    def timeout(self) -> float:
+        return self._timeout
+
+    @property
+    def attempted_solutions(self) -> int:
+        return self._attempted_solutions
+
+
 class SolverProblemError(Exception):
     def __init__(self, error: SolveFailureError) -> None:
         self._error = error
