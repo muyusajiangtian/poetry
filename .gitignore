@@ -16,4 +16,5 @@
 .mypy_cache
 
 .venv
+.vene
 /poetry.toml

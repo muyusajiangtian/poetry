@@ -19,6 +19,7 @@ from poetry.mixology.result import SolverResult
 from poetry.mixology.set_relation import SetRelation
 from poetry.mixology.term import Term
 from poetry.packages import PackageCollection
+from poetry.puzzle.exceptions import SolverTimeoutError
 
 
 if TYPE_CHECKING:
@@ -153,9 +154,15 @@ class VersionSolver:
     on how this solver works.
     """
 
-    def __init__(self, root: ProjectPackage, provider: Provider) -> None:
+    def __init__(
+        self,
+        root: ProjectPackage,
+        provider: Provider,
+        timeout: float | None = None,
+    ) -> None:
         self._root = root
         self._provider = provider
+        self._timeout = timeout
         self._dependency_cache = DependencyCache(provider)
         self._incompatibilities: dict[str, list[Incompatibility]] = {}
         self._contradicted_incompatibilities: set[Incompatibility] = set()
@@ -164,6 +171,13 @@ class VersionSolver:
         ] = collections.defaultdict(set)
         self._solution = PartialSolution()
         self._get_comp_key_cached = functools.cache(self._get_comp_key)
+
+    def _check_timeout(self, elapsed: float) -> None:
+        if self._timeout is not None and elapsed > self._timeout:
+            raise SolverTimeoutError(
+                timeout=self._timeout,
+                attempted_solutions=self._solution.attempted_solutions,
+            )
 
     @property
     def solution(self) -> PartialSolution:
@@ -185,10 +199,13 @@ class VersionSolver:
         try:
             next: str | None = self._root.name
             while next is not None:
-                self._propagate(next)
+                self._check_timeout(time.time() - start)
+                self._propagate(next, start)
                 next = self._choose_package_version()
 
             return self._result()
+        except SolverTimeoutError:
+            raise
         except Exception:
             raise
         finally:
@@ -197,13 +214,14 @@ class VersionSolver:
                 f"Tried {self._solution.attempted_solutions} solutions."
             )
 
-    def _propagate(self, package: str) -> None:
+    def _propagate(self, package: str, start: float) -> None:
         """
         Performs unit propagation on incompatibilities transitively
         related to package to derive new assignments for _solution.
         """
         changed = {package}
         while changed:
+            self._check_timeout(time.time() - start)
             package = changed.pop()
 
             # Iterate in reverse because conflict resolution tends to produce more
@@ -224,7 +242,7 @@ class VersionSolver:
                     # It also backjumps to a point in the solution
                     # where that incompatibility will allow us to derive new assignments
                     # that avoid the conflict.
-                    root_cause = self._resolve_conflict(incompatibility)
+                    root_cause = self._resolve_conflict(incompatibility, start)
 
                     # Back jumping erases all the assignments we did at the previous
                     # decision level, so we clear [changed] and refill it with the
@@ -302,7 +320,9 @@ class VersionSolver:
         complete_name: str = unsatisfied.dependency.complete_name
         return complete_name
 
-    def _resolve_conflict(self, incompatibility: Incompatibility) -> Incompatibility:
+    def _resolve_conflict(
+        self, incompatibility: Incompatibility, start: float
+    ) -> Incompatibility:
         """
         Given an incompatibility that's satisfied by _solution,
         The `conflict resolution`_ constructs a new incompatibility that encapsulates
@@ -318,6 +338,7 @@ class VersionSolver:
 
         new_incompatibility = False
         while not incompatibility.is_failure():
+            self._check_timeout(time.time() - start)
             # The term in incompatibility.terms that was most recently satisfied by
             # _solution.
             most_recent_term = None

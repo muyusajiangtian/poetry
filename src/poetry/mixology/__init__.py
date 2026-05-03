@@ -12,7 +12,11 @@ if TYPE_CHECKING:
     from poetry.puzzle.provider import Provider
 
 
-def resolve_version(root: ProjectPackage, provider: Provider) -> SolverResult:
-    solver = VersionSolver(root, provider)
+def resolve_version(
+    root: ProjectPackage,
+    provider: Provider,
+    timeout: float | None = None,
+) -> SolverResult:
+    solver = VersionSolver(root, provider, timeout=timeout)
 
     return solver.solve()
