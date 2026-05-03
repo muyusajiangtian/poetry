@@ -19,6 +19,7 @@ from poetry.mixology.result import SolverResult
 from poetry.mixology.set_relation import SetRelation
 from poetry.mixology.term import Term
 from poetry.packages import PackageCollection
+from poetry.puzzle.exceptions import SolverTimeoutError
 
 
 if TYPE_CHECKING:
@@ -153,9 +154,15 @@ class VersionSolver:
     on how this solver works.
     """
 
-    def __init__(self, root: ProjectPackage, provider: Provider) -> None:
+    def __init__(
+        self,
+        root: ProjectPackage,
+        provider: Provider,
+        timeout: float | None = None,
+    ) -> None:
         self._root = root
         self._provider = provider
+        self._timeout = timeout
         self._dependency_cache = DependencyCache(provider)
         self._incompatibilities: dict[str, list[Incompatibility]] = {}
         self._contradicted_incompatibilities: set[Incompatibility] = set()
@@ -164,6 +171,13 @@ class VersionSolver:
         ] = collections.defaultdict(set)
         self._solution = PartialSolution()
         self._get_comp_key_cached = functools.cache(self._get_comp_key)
+
+    def _check_timeout(self, elapsed: float) -> None:
+        if self._timeout is not None and elapsed > self._timeout:
+            raise SolverTimeoutError(
+                timeout=self._timeout,
+                attempted_solutions=self._solution.attempted_solutions,
+            )
 
     @property
     def solution(self) -> PartialSolution:
@@ -184,11 +198,18 @@ class VersionSolver:
 
         try:
             next: str | None = self._root.name
+            iteration_count = 0
             while next is not None:
+                iteration_count += 1
+                if iteration_count % 100 == 0:
+                    self._check_timeout(time.time() - start)
+
                 self._propagate(next)
                 next = self._choose_package_version()
 
             return self._result()
+        except SolverTimeoutError:
+            raise
         except Exception:
             raise
         finally:

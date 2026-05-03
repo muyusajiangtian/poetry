@@ -18,6 +18,7 @@ from poetry.mixology.failure import SolveFailureError
 from poetry.packages.transitive_package_info import TransitivePackageInfo
 from poetry.puzzle.exceptions import OverrideNeededError
 from poetry.puzzle.exceptions import SolverProblemError
+from poetry.puzzle.exceptions import SolverTimeoutError
 from poetry.puzzle.provider import Indicator
 from poetry.puzzle.provider import Provider
 
@@ -56,12 +57,14 @@ class Solver:
         locked: list[Package],
         io: IO,
         active_root_extras: Collection[NormalizedName] | None = None,
+        timeout: float | None = None,
     ) -> None:
         self._package = package
         self._pool = pool
         self._installed_packages = installed
         self._locked_packages = locked
         self._io = io
+        self._timeout = timeout
 
         self._provider = Provider(
             self._package,
@@ -171,13 +174,17 @@ class Solver:
             self._overrides.append(self._provider._overrides)
 
         try:
-            result = resolve_version(self._package, self._provider)
+            result = resolve_version(
+                self._package, self._provider, timeout=self._timeout
+            )
 
             packages = result.packages
         except OverrideNeededError as e:
             return self._solve_in_compatibility_mode(e.overrides)
         except SolveFailureError as e:
             raise SolverProblemError(e)
+        except SolverTimeoutError:
+            raise
 
         return self._aggregate_solved_packages(packages)
 
