@@ -6,6 +6,7 @@ from typing import ClassVar
 from cleo.helpers import option
 
 from poetry.console.commands.installer_command import InstallerCommand
+from poetry.puzzle.exceptions import SolverTimeoutError
 
 
 if TYPE_CHECKING:
@@ -61,4 +62,32 @@ will not be updated.
                 self.line_error(f"<error>Invalid timeout value: {e}</error>")
                 return 1
 
-        return self.installer.run()
+        try:
+            return self.installer.run()
+        except SolverTimeoutError as e:
+            self.line_error("")
+            self.line_error(
+                f"<error>Dependency resolution timed out after {e.timeout:.1f} seconds.</error>"
+            )
+            self.line_error("")
+            self.line_error(
+                "<info>The dependency resolution process is taking longer than expected.</info>"
+            )
+            self.line_error("")
+            self.line_error(
+                "Possible solutions:"
+            )
+            self.line_error(
+                f"  1. Increase the timeout value: <comment>poetry lock --timeout {int(e.timeout * 2)}</comment>"
+            )
+            self.line_error(
+                "  2. Check for conflicting dependencies in your pyproject.toml"
+            )
+            self.line_error(
+                "  3. Use more specific version constraints to reduce resolution complexity"
+            )
+            self.line_error("")
+            self.line_error(
+                f"<info>Attempted {e.attempted_solutions} solutions before timeout.</info>"
+            )
+            return 1

@@ -198,13 +198,9 @@ class VersionSolver:
 
         try:
             next: str | None = self._root.name
-            iteration_count = 0
             while next is not None:
-                iteration_count += 1
-                if iteration_count % 100 == 0:
-                    self._check_timeout(time.time() - start)
-
-                self._propagate(next)
+                self._check_timeout(time.time() - start)
+                self._propagate(next, start)
                 next = self._choose_package_version()
 
             return self._result()
@@ -218,13 +214,14 @@ class VersionSolver:
                 f"Tried {self._solution.attempted_solutions} solutions."
             )
 
-    def _propagate(self, package: str) -> None:
+    def _propagate(self, package: str, start: float) -> None:
         """
         Performs unit propagation on incompatibilities transitively
         related to package to derive new assignments for _solution.
         """
         changed = {package}
         while changed:
+            self._check_timeout(time.time() - start)
             package = changed.pop()
 
             # Iterate in reverse because conflict resolution tends to produce more
@@ -245,7 +242,7 @@ class VersionSolver:
                     # It also backjumps to a point in the solution
                     # where that incompatibility will allow us to derive new assignments
                     # that avoid the conflict.
-                    root_cause = self._resolve_conflict(incompatibility)
+                    root_cause = self._resolve_conflict(incompatibility, start)
 
                     # Back jumping erases all the assignments we did at the previous
                     # decision level, so we clear [changed] and refill it with the
@@ -323,7 +320,9 @@ class VersionSolver:
         complete_name: str = unsatisfied.dependency.complete_name
         return complete_name
 
-    def _resolve_conflict(self, incompatibility: Incompatibility) -> Incompatibility:
+    def _resolve_conflict(
+        self, incompatibility: Incompatibility, start: float
+    ) -> Incompatibility:
         """
         Given an incompatibility that's satisfied by _solution,
         The `conflict resolution`_ constructs a new incompatibility that encapsulates
@@ -339,6 +338,7 @@ class VersionSolver:
 
         new_incompatibility = False
         while not incompatibility.is_failure():
+            self._check_timeout(time.time() - start)
             # The term in incompatibility.terms that was most recently satisfied by
             # _solution.
             most_recent_term = None
